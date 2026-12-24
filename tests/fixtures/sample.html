@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>PorulChunker HTML Fixture</title>
+  <style>body { font-family: sans-serif; }</style>
+  <script>console.log("analytics script to strip");</script>
+</head>
+<body>
+  <nav>
+    <a href="/">Home</a>
+    <a href="/docs">Docs</a>
+  </nav>
+  <aside>Promotional sidebar banner</aside>
+
+  <main>
+    <h1>User Guide</h1>
+    <p>Welcome to the PorulChunker documentation.</p>
+
+    <h2>Quick Start</h2>
+    <p>Install the package and parse structured HTML documents.</p>
+
+    <pre><code class="language-python">def chunk_doc(text: str) -> list[str]:
+    return [text]</code></pre>
+
+    <h3>Configuration Options</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Option</th>
+          <th>Default</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>min_tokens</td>
+          <td>64</td>
+          <td>Minimum chunk token target</td>
+        </tr>
+        <tr>
+          <td>max_tokens</td>
+          <td>512</td>
+          <td>Hard upper token limit</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <ul>
+      <li>Strips navigation and footer boilerplate</li>
+      <li>Preserves heading hierarchy</li>
+    </ul>
+
+    <img src="assets/flow.png" alt="Chunking Flow" />
+  </main>
+
+  <footer>Copyright 2026 PorulChunker Contributors</footer>
+</body>
+</html>

@@ -23,6 +23,7 @@ from porul_chunker.core import (
     TokenizerPort,
     UnsupportedFormatError,
 )
+from porul_chunker.pipeline import PorulChunker
 
 __version__ = "0.1.0"
 
@@ -42,6 +43,7 @@ __all__ = [
     "ParserRegistrationError",
     "ParserRegistry",
     "PorulChunk",
+    "PorulChunker",
     "PorulChunkerError",
     "TokenizerError",
     "TokenizerPort",
