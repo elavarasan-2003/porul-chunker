@@ -321,6 +321,26 @@ def test_markdown_parser_raw_text_and_edge_cases(tmp_path: Path) -> None:
     assert [b.content for b in hr_doc.blocks] == ["After Break", "Body text."]
 
 
+def test_markdown_parser_strips_heading_anchors_directives_and_keeps_spacing() -> None:
+    parser = MarkdownParser()
+    raw = (
+        "# Pydantic`bytes`and[Files](files.md) { #pydantic-bytes }\n\n"
+        "{* ../../docs_src/example.py *}\n\n"
+        "Body paragraph.\n\n"
+        ":::code language=\"csharp\" source=\"./A.cs\" id=\"S1\":::\n\n"
+        "[!INCLUDE [Note](~/note.md)]\n\n"
+        ":::zone target=\"docs\"\n"
+        "Inside zone.\n"
+        ":::zone-end\n"
+    )
+    doc = parser.parse(raw, is_raw_text=True)
+    assert [(b.block_type, b.content, b.heading_path) for b in doc.blocks] == [
+        (BlockType.HEADING, "Pydantic bytes and Files", ("Pydantic bytes and Files",)),
+        (BlockType.PARAGRAPH, "Body paragraph.", ("Pydantic bytes and Files",)),
+        (BlockType.PARAGRAPH, "Inside zone.", ("Pydantic bytes and Files",)),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # HtmlParser tests
 # ---------------------------------------------------------------------------

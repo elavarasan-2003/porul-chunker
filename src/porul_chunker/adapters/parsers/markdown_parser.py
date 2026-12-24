@@ -21,6 +21,15 @@ from porul_chunker.core.models import Block, BlockType, DocumentIR
 _YAML_DELIM_RE = re.compile(r"^---\s*$")
 _YAML_CLOSE_RE = re.compile(r"^(?:---|\.\.\.)\s*$")
 _HTML_IMG_RE = re.compile(r"<img\b", re.IGNORECASE)
+_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_LEADING_HASH_RE = re.compile(r"^#{1,6}\s+")
+_HEADING_ANCHOR_RE = re.compile(r"\s*\{\s*#[A-Za-z0-9_.:-]+(?:\s+\.[A-Za-z0-9_-]+)*\s*\}")
+_MKDOCS_INCLUDE_RE = re.compile(r"\{\*.*?\*\}", re.DOTALL)
+_DOCFX_CODE_RE = re.compile(r":::code\b.*?:::", re.DOTALL)
+_DOCFX_INCLUDE_RE = re.compile(r"\[!INCLUDE\s*(?:\[[^\]]*\]\([^)]*\)|[^\]]*)\]", re.IGNORECASE)
+_DOCFX_ZONE_LINE_RE = re.compile(r"^\s*:::zone(?:-end)?\b[^\n]*$", re.IGNORECASE)
+_BR_TAG_RE = re.compile(r"^<br\s*/?>$", re.IGNORECASE)
+_BOUNDARY_HTML_TAG_RE = re.compile(r"^</?(?:code|a)\b[^>]*>$", re.IGNORECASE)
 
 
 def _strip_yaml_frontmatter(text: str) -> tuple[str, str | None]:
@@ -38,21 +47,132 @@ def _strip_yaml_frontmatter(text: str) -> tuple[str, str | None]:
     return normalized, None
 
 
-def _extract_inline_text(token: Token) -> str:
-    """Extract clean readable text from an inline token."""
+def strip_docs_directives(markdown_text: str) -> str:
+    """Remove MkDocs/DocFX directives outside fenced or indented code blocks."""
+    lines = markdown_text.split("\n")
+    segments: list[tuple[bool, list[str]]] = []
+    current_lines: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line in lines:
+        if not in_fence:
+            fence_match = _FENCE_OPEN_RE.match(line)
+            if fence_match and not line.startswith(("    ", "\t")):
+                if current_lines:
+                    segments.append((False, current_lines))
+                    current_lines = []
+                marker = fence_match.group(1)
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                current_lines.append(line)
+                continue
+            current_lines.append(line)
+        else:
+            current_lines.append(line)
+            stripped = line.strip()
+            if (
+                len(stripped) >= fence_len
+                and set(stripped) == {fence_char}
+            ):
+                segments.append((True, current_lines))
+                current_lines = []
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+
+    if current_lines:
+        segments.append((in_fence, current_lines))
+
+    cleaned_segments: list[str] = []
+    for is_code_fence, seg_lines in segments:
+        if is_code_fence:
+            cleaned_segments.append("\n".join(seg_lines))
+            continue
+
+        filtered_lines: list[str] = []
+        for seg_line in seg_lines:
+            if not seg_line.startswith(("    ", "\t")) and _DOCFX_ZONE_LINE_RE.match(seg_line):
+                continue
+            filtered_lines.append(seg_line)
+
+        text = "\n".join(filtered_lines)
+        text = _MKDOCS_INCLUDE_RE.sub("", text)
+        text = _DOCFX_CODE_RE.sub("", text)
+        text = _DOCFX_INCLUDE_RE.sub("", text)
+        cleaned_segments.append(text)
+
+    return "\n".join(cleaned_segments)
+
+
+def clean_heading_text(text: str) -> str:
+    """Strip leading ATX ``#`` markers and MkDocs heading anchor attributes."""
+    cleaned = _LEADING_HASH_RE.sub("", text.strip())
+    cleaned = _HEADING_ANCHOR_RE.sub("", cleaned)
+    return " ".join(cleaned.split())
+
+
+def _needs_boundary_space(prev_char: str, next_char: str) -> bool:
+    """Return True when joining two inline tokens without a space would smash words."""
+    if prev_char.isspace() or next_char.isspace():
+        return False
+    prev_word = prev_char.isalnum() or prev_char in {"_", ")", "]"}
+    next_word = next_char.isalnum() or next_char in {"_", "/", "(", "["}
+    return prev_word and next_word
+
+
+def extract_inline_text(token: Token) -> str:
+    """Extract clean readable text from an inline token without smashing adjacent words."""
     if not token.children:
-        return " ".join(token.content.split())
+        raw = _MKDOCS_INCLUDE_RE.sub("", token.content)
+        raw = _DOCFX_CODE_RE.sub("", raw)
+        raw = _DOCFX_INCLUDE_RE.sub("", raw)
+        return " ".join(raw.split())
 
     parts: list[str] = []
+    boundary_crossed = False
+
     for child in token.children:
-        if child.type in {"text", "code_inline"}:
-            parts.append(child.content)
-        elif child.type in {"softbreak", "hardbreak"}:
+        if child.type in {"link_open", "link_close"}:
+            boundary_crossed = True
+            continue
+
+        if child.type in {"softbreak", "hardbreak"}:
             parts.append(" ")
-        elif child.type == "image" and child.content:
-            parts.append(child.content)
+            boundary_crossed = False
+            continue
+
+        if child.type == "html_inline":
+            if _BR_TAG_RE.match(child.content.strip()):
+                parts.append(" ")
+                boundary_crossed = False
+            elif _BOUNDARY_HTML_TAG_RE.match(child.content.strip()):
+                boundary_crossed = True
+            continue
+
+        is_delimited = child.type in {"code_inline", "image"}
+        if child.type in {"text", "code_inline", "image"}:
+            piece = child.content
+            if not piece:
+                if is_delimited:
+                    boundary_crossed = True
+                continue
+
+            if (boundary_crossed or is_delimited) and parts:
+                prev_tail = parts[-1][-1]
+                if _needs_boundary_space(prev_tail, piece[0]):
+                    parts.append(" ")
+
+            parts.append(piece)
+            boundary_crossed = is_delimited
+
     text = " ".join("".join(parts).split())
-    return text if text else " ".join(token.content.split())
+    text = _MKDOCS_INCLUDE_RE.sub("", text)
+    text = _DOCFX_CODE_RE.sub("", text)
+    text = _DOCFX_INCLUDE_RE.sub("", text)
+    return " ".join(text.split())
 
 
 def _find_matching_close(tokens: list[Token], start_index: int) -> int:
@@ -110,10 +230,11 @@ def parse_markdown_blocks(
 
     Returns ``(blocks, has_images, next_block_index)``.
     """
+    cleaned_markdown = strip_docs_directives(markdown_text)
     tracker = heading_tracker if heading_tracker is not None else HeadingTracker()
     md = MarkdownIt("commonmark").enable("table")
-    tokens = md.parse(markdown_text)
-    lines = markdown_text.split("\n")
+    tokens = md.parse(cleaned_markdown)
+    lines = cleaned_markdown.split("\n")
 
     blocks: list[Block] = []
     has_images = False
@@ -151,7 +272,7 @@ def parse_markdown_blocks(
             level = int(token.tag[1:])
             heading_text = ""
             if idx + 1 < close_idx and tokens[idx + 1].type == "inline":
-                heading_text = _extract_inline_text(tokens[idx + 1])
+                heading_text = clean_heading_text(extract_inline_text(tokens[idx + 1]))
             if heading_text:
                 tracker.update(level, heading_text)
                 add_block(BlockType.HEADING, heading_text, level=level)

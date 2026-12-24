@@ -24,6 +24,11 @@ from typing import Any, Literal
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
+from porul_chunker.adapters.parsers.markdown_parser import (
+    clean_heading_text,
+    extract_inline_text,
+    strip_docs_directives,
+)
 from porul_chunker.core.models import BlockType
 
 BoundaryLabel = Literal[0, 1]
@@ -115,14 +120,45 @@ def _extract_slice(lines: Sequence[str], token: Token, *, strip_trailing: bool =
 
 
 def _extract_heading_title(tokens: Sequence[Token], open_idx: int) -> str:
-    """Extract the plain inline heading text between ``heading_open`` and ``heading_close``."""
+    """Extract clean heading text without leading ``#`` markers or MkDocs anchors."""
     for idx in range(open_idx + 1, len(tokens)):
         tok = tokens[idx]
         if tok.type == "heading_close":
             break
         if tok.type == "inline":
-            return tok.content.strip()
+            return clean_heading_text(extract_inline_text(tok))
     return ""
+
+
+def _extract_clean_paragraph(tokens: Sequence[Token], open_idx: int, close_idx: int) -> str:
+    """Extract clean inline text from a paragraph or blockquote token range."""
+    parts: list[str] = []
+    for idx in range(open_idx + 1, close_idx):
+        tok = tokens[idx]
+        if tok.type == "inline":
+            cleaned = extract_inline_text(tok)
+            if cleaned:
+                parts.append(cleaned)
+    return " ".join(parts).strip()
+
+
+def _extract_clean_list(
+    lines: Sequence[str],
+    tokens: Sequence[Token],
+    open_idx: int,
+    close_idx: int,
+) -> str:
+    """Extract clean readable list items without inline-code/link word smashing."""
+    items: list[str] = []
+    for idx in range(open_idx + 1, close_idx):
+        tok = tokens[idx]
+        if tok.type == "inline":
+            cleaned = extract_inline_text(tok)
+            if cleaned:
+                items.append(f"- {cleaned}")
+    if items:
+        return "\n".join(items)
+    return _extract_slice(lines, tokens[open_idx])
 
 
 def _find_matching_close(tokens: Sequence[Token], open_idx: int, close_type: str) -> int:
@@ -140,7 +176,7 @@ def parse_markdown_units(text: str) -> list[ParsedUnit]:
     Fenced code blocks (```` ``` ```` and ``~~~``), indented code blocks, and GFM tables
     are always emitted as single atomic units without splitting.
     """
-    cleaned = strip_yaml_frontmatter(text)
+    cleaned = strip_docs_directives(strip_yaml_frontmatter(text))
     if not cleaned.strip():
         return []
 
@@ -162,18 +198,16 @@ def parse_markdown_units(text: str) -> list[ParsedUnit]:
             close_idx = _find_matching_close(tokens, idx, "heading_close")
             level = int(tok.tag[1])
             title = _extract_heading_title(tokens, idx)
-            raw_text = _extract_slice(lines, tok)
 
-            while heading_stack and heading_stack[-1][0] >= level:
-                heading_stack.pop()
-            heading_stack.append((level, title))
-            heading_path = tuple(item[1] for item in heading_stack if item[1])
-
-            if raw_text:
+            if title:
+                while heading_stack and heading_stack[-1][0] >= level:
+                    heading_stack.pop()
+                heading_stack.append((level, title))
+                heading_path = tuple(item[1] for item in heading_stack if item[1])
                 units.append(
                     ParsedUnit(
                         unit_index=len(units),
-                        text=raw_text,
+                        text=title,
                         block_type=BlockType.HEADING.value,
                         heading_path=heading_path,
                         heading_level=level,
@@ -221,7 +255,7 @@ def parse_markdown_units(text: str) -> list[ParsedUnit]:
                 "bullet_list_close" if tok.type == "bullet_list_open" else "ordered_list_close"
             )
             close_idx = _find_matching_close(tokens, idx, close_type)
-            raw_list = _extract_slice(lines, tok)
+            raw_list = _extract_clean_list(lines, tokens, idx, close_idx)
             if raw_list:
                 units.append(
                     ParsedUnit(
@@ -237,7 +271,7 @@ def parse_markdown_units(text: str) -> list[ParsedUnit]:
         if tok.type in {"paragraph_open", "blockquote_open"}:
             close_type = "paragraph_close" if tok.type == "paragraph_open" else "blockquote_close"
             close_idx = _find_matching_close(tokens, idx, close_type)
-            raw_para = _extract_slice(lines, tok)
+            raw_para = _extract_clean_paragraph(tokens, idx, close_idx)
             if raw_para:
                 units.append(
                     ParsedUnit(

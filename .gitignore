@@ -46,3 +46,7 @@ coverage.xml
 *.swp
 .DS_Store
 Thumbs.db
+
+# Datasets & raw cloned corpora
+data/
+

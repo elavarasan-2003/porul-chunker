@@ -341,7 +341,7 @@ def test_validation_errors_and_stats_formatting(tmp_path: Path) -> None:
     rec = DatasetRecord(
         doc_id="a.md",
         unit_index=0,
-        text="# A",
+        text="A",
         block_type="heading",
         heading_path=["A"],
         heading_level=1,
@@ -351,3 +351,48 @@ def test_validation_errors_and_stats_formatting(tmp_path: Path) -> None:
     assert json.loads(rec.to_json_line())["doc_id"] == "a.md"
     stats = compute_dataset_stats({"train": [rec], "val": [], "test": []})
     assert "0.00%" in format_stats_report(stats)
+
+
+def test_clean_headings_inline_spacing_and_directive_stripping() -> None:
+    md = (
+        "# JSON with `bytes` { #json-with-bytes }\n\n"
+        "You can declare a model with`bytes`fields and use`val_json_bytes`in config.\n\n"
+        "{* ../../docs_src/json_base64_bytes/tutorial001.py ln[1:9] hl[9] *}\n\n"
+        "## Base64 vs [Files](../files.md)here { #base64-vs-files }\n\n"
+        "Check the`/docs`where field`data`lives and see[Guide](guide.md)now.\n\n"
+        ":::code language=\"csharp\" source=\"./Snippet.cs\" id=\"Main\":::\n\n"
+        "[!INCLUDE [Prerequisites](~/includes/prereq.md)]\n\n"
+        ":::zone target=\"chromeless\"\n"
+        "Keep content inside zone.\n"
+        ":::zone-end\n\n"
+        "```markdown\n"
+        "{* keep inside code fence *}\n"
+        ":::code keep=\"true\":::\n"
+        "```\n"
+    )
+
+    records = build_document_records("clean.md", md, drop_heading_prob=0.0, rng=random.Random(42))
+
+    assert [(r.block_type, r.label, r.text) for r in records] == [
+        ("heading", 0, "JSON with bytes"),
+        (
+            "paragraph",
+            0,
+            "You can declare a model with bytes fields and use val_json_bytes in config.",
+        ),
+        ("heading", 1, "Base64 vs Files here"),
+        ("paragraph", 0, "Check the /docs where field data lives and see Guide now."),
+        ("paragraph", 0, "Keep content inside zone."),
+        (
+            "code",
+            0,
+            "```markdown\n{* keep inside code fence *}\n:::code keep=\"true\":::\n```",
+        ),
+    ]
+    assert records[2].heading_path == ["JSON with bytes", "Base64 vs Files here"]
+    assert all(not r.text.startswith("#") for r in records if r.block_type == "heading")
+    assert all(
+        "{*" not in r.text and ":::code" not in r.text
+        for r in records
+        if r.block_type != "code"
+    )
