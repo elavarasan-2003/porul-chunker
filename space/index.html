@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light only" />
+  <title>PorulChunker — Live Browser WASM Demo</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+</head>
+<body>
+  <div class="page-shell">
+    <!-- Hero Header -->
+    <header class="hero-card">
+      <div class="hero-top">
+        <div>
+          <h1 class="hero-title">PorulChunker — Hybrid Structural + Neural Semantic Chunking</h1>
+          <p class="hero-subtitle">
+            One 32 MB INT8 ONNX model running in Python, .NET 8, and right here in your browser via WebAssembly.
+          </p>
+        </div>
+        <nav class="hero-links" aria-label="Project Links">
+          <a class="link-pill" href="https://huggingface.co/elavarasant/porul-chunker-v0.1" target="_blank" rel="noopener noreferrer">HF Model</a>
+          <a class="link-pill" href="https://pypi.org/project/porul-chunker/" target="_blank" rel="noopener noreferrer">PyPI</a>
+          <a class="link-pill" href="https://www.nuget.org/packages/PorulChunker/0.1.0" target="_blank" rel="noopener noreferrer">NuGet</a>
+          <a class="link-pill" href="https://github.com/elavarasan-2003/porul-chunker" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </div>
+
+      <div class="install-bar">
+        <button type="button" class="copy-pill" data-copy='pip install "porul-chunker[onnx]"' title="Click to copy">
+          <span class="copy-pill-label">Python</span>
+          <code>pip install "porul-chunker[onnx]"</code>
+          <span class="copy-status">Copy</span>
+        </button>
+        <button type="button" class="copy-pill" data-copy="dotnet add package PorulChunker" title="Click to copy">
+          <span class="copy-pill-label">.NET 8</span>
+          <code>dotnet add package PorulChunker</code>
+          <span class="copy-status">Copy</span>
+        </button>
+        <a class="copy-pill copy-pill-link" href="https://huggingface.co/elavarasant/porul-chunker-v0.1" target="_blank" rel="noopener noreferrer">
+          <span class="copy-pill-label">Model</span>
+          <code>elavarasant/porul-chunker-v0.1</code>
+        </a>
+      </div>
+    </header>
+
+    <!-- Model Download & WASM Runtime Status Banner -->
+    <section id="model-status-banner" class="status-banner" aria-live="polite">
+      <div id="status-downloading" class="status-downloading">
+        <div class="status-text-row">
+          <span id="status-text" class="status-text">Initializing WebAssembly runtime...</span>
+          <span id="status-pct" class="status-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="status-progress-bar" class="progress-fill" style="width: 0%;"></div>
+        </div>
+      </div>
+      <div id="status-ready" class="status-ready hidden">
+        <span class="ready-pill">
+          <span class="ready-dot"></span>
+          <span id="ready-text">INT8 ONNX Ready · Running locally in browser WASM</span>
+        </span>
+      </div>
+      <div id="status-error" class="status-error hidden">
+        <span id="error-text"></span>
+        <button type="button" id="retry-model-btn" class="btn-secondary btn-sm">Retry Model Download</button>
+      </div>
+    </section>
+
+    <!-- Preset Buttons Row -->
+    <section class="preset-row" aria-label="Preset Examples">
+      <button type="button" id="preset-1-btn" class="preset-btn">1. Heading-Free Prose</button>
+      <button type="button" id="preset-2-btn" class="preset-btn">2. Code &amp; Table Integrity</button>
+      <button type="button" id="preset-3-btn" class="preset-btn">3. Multi-Section Doc</button>
+    </section>
+
+    <!-- 2-Column Above-the-Fold Workspace -->
+    <section class="workspace-grid">
+      <div class="editor-card">
+        <div class="card-top-label">
+          <label for="doc-input">Input Markdown / Technical Text</label>
+          <span id="input-stats" class="muted-meta"></span>
+        </div>
+        <textarea id="doc-input" spellcheck="false" rows="13"></textarea>
+      </div>
+
+      <aside class="controls-card">
+        <div class="control-group">
+          <span class="control-label">Detector Mode</span>
+          <div class="radio-stack" role="radiogroup" aria-label="Detector Mode">
+            <label class="radio-option">
+              <input type="radio" name="detector-mode" value="hybrid" checked />
+              <span>Hybrid ONNX INT8</span>
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="detector-mode" value="neural" />
+              <span>Pure Neural ONNX INT8</span>
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="detector-mode" value="heuristic" />
+              <span>Heuristic Only</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="slider-header">
+            <label for="max-tokens-slider" class="control-label">Max Tokens</label>
+            <code id="max-tokens-val" class="val-badge">256</code>
+          </div>
+          <input id="max-tokens-slider" type="range" min="128" max="512" step="16" value="256" />
+        </div>
+
+        <div class="control-group">
+          <div class="slider-header">
+            <label for="threshold-slider" class="control-label">Boundary Threshold</label>
+            <code id="threshold-val" class="val-badge">0.55</code>
+          </div>
+          <input id="threshold-slider" type="range" min="0.30" max="0.85" step="0.05" value="0.55" />
+        </div>
+
+        <label class="checkbox-option">
+          <input id="embed-breadcrumbs-cb" type="checkbox" checked />
+          <span>Show <code>embed_text</code> breadcrumbs</span>
+        </label>
+
+        <button type="button" id="compare-btn" class="btn-primary">Compare Chunkers</button>
+      </aside>
+    </section>
+
+    <!-- 3 Output Tabs -->
+    <section class="results-section">
+      <div class="tab-bar" role="tablist">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="comparison">
+          Side-by-Side Comparison
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspector">
+          Neural Boundary Inspector
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="json">
+          Raw JSON (PorulChunk[])
+        </button>
+      </div>
+
+      <div id="tab-comparison" class="tab-panel active" role="tabpanel">
+        <div id="kpi-row" class="kpi-row"></div>
+        <div class="comparison-cols">
+          <div>
+            <h2 class="col-title">Fixed-Size Token Splitter</h2>
+            <div id="fixed-cards"></div>
+          </div>
+          <div>
+            <h2 class="col-title">PorulChunker Output</h2>
+            <div id="porul-cards"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-inspector" class="tab-panel" role="tabpanel">
+        <div id="inspector-container"></div>
+      </div>
+
+      <div id="tab-json" class="tab-panel" role="tabpanel">
+        <div class="json-toolbar">
+          <span id="json-summary" class="muted-meta">0 chunks</span>
+          <button type="button" id="copy-json-btn" class="btn-secondary btn-sm">Copy JSON</button>
+        </div>
+        <pre id="raw-json-pre" class="json-pre">[]</pre>
+      </div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

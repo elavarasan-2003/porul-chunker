@@ -1,9 +1,8 @@
-"""Validate and publish the Gradio demo in ``space/`` to Hugging Face Spaces."""
+"""Validate and publish the Static WASM demo in ``space/`` to Hugging Face Spaces."""
 
 from __future__ import annotations
 
 import argparse
-import ast
 import importlib
 import re
 import sys
@@ -13,11 +12,13 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_SPACE_REPO_ID = "elavarasant/porul-chunker-demo"
+DEFAULT_HF_MODEL_REPO = "elavarasant/porul-chunker-v0.1"
 
 REQUIRED_SPACE_FILES: tuple[str, ...] = (
     "README.md",
-    "requirements.txt",
-    "app.py",
+    "index.html",
+    "styles.css",
+    "app.js",
 )
 
 REQUIRED_SPACE_FRONTMATTER_KEYS: tuple[str, ...] = (
@@ -36,7 +37,7 @@ _FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 
 @dataclass(frozen=True)
 class SpaceFileEntry:
-    """Validated file entry inside the Hugging Face Space directory."""
+    """Validated file entry inside the Hugging Face Static Space directory."""
 
     relative_path: str
     size_bytes: int
@@ -44,7 +45,7 @@ class SpaceFileEntry:
 
 @dataclass(frozen=True)
 class SpaceValidationReport:
-    """Summary of a validated Space directory prior to Hugging Face upload."""
+    """Summary of a validated Static Space directory prior to Hugging Face upload."""
 
     space_dir: Path
     files: tuple[SpaceFileEntry, ...]
@@ -96,7 +97,7 @@ def _parse_frontmatter(readme_text: str) -> dict[str, Any]:
 
 
 def validate_space_bundle(space_dir: Path) -> SpaceValidationReport:
-    """Validate ``README.md``, ``requirements.txt``, and ``app.py`` syntax/structure."""
+    """Validate Static Space ``README.md``, ``index.html``, ``styles.css``, and ``app.js``."""
     if not space_dir.is_dir():
         raise FileNotFoundError(f"Space directory does not exist: {space_dir}")
 
@@ -120,28 +121,35 @@ def validate_space_bundle(space_dir: Path) -> SpaceValidationReport:
         raise ValueError(
             f"space/README.md YAML frontmatter missing required key(s): {', '.join(missing_keys)}"
         )
-    if frontmatter.get("sdk") != "gradio":
-        raise ValueError(f"Expected sdk='gradio', got {frontmatter.get('sdk')!r}.")
-    if frontmatter.get("app_file") != "app.py":
-        raise ValueError(f"Expected app_file='app.py', got {frontmatter.get('app_file')!r}.")
+    if frontmatter.get("sdk") != "static":
+        raise ValueError(f"Expected sdk='static', got {frontmatter.get('sdk')!r}.")
+    if frontmatter.get("app_file") != "index.html":
+        raise ValueError(
+            f"Expected app_file='index.html', got {frontmatter.get('app_file')!r}."
+        )
 
-    reqs_text = (space_dir / "requirements.txt").read_text(encoding="utf-8")
-    if "porul-chunker" not in reqs_text or "gradio" not in reqs_text:
-        raise ValueError("requirements.txt must include both 'porul-chunker' and 'gradio'.")
+    models_val = frontmatter.get("models")
+    models_list = [models_val] if isinstance(models_val, str) else list(models_val or [])
+    if DEFAULT_HF_MODEL_REPO not in models_list:
+        raise ValueError(
+            f"space/README.md models frontmatter must include {DEFAULT_HF_MODEL_REPO!r}."
+        )
 
-    app_path = space_dir / "app.py"
-    app_source = app_path.read_text(encoding="utf-8")
-    tree = ast.parse(app_source, filename=str(app_path))
-    imported_roots: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported_roots.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            imported_roots.add(node.module.split(".")[0])
+    html_text = (space_dir / "index.html").read_text(encoding="utf-8")
+    for required_ref in ("styles.css", "app.js", "onnxruntime-web"):
+        if required_ref not in html_text:
+            raise ValueError(f"index.html is missing required reference: {required_ref!r}.")
 
-    if "gradio" not in imported_roots or "porul_chunker" not in imported_roots:
-        raise ValueError("app.py must import both 'gradio' and 'porul_chunker'.")
+    js_text = (space_dir / "app.js").read_text(encoding="utf-8")
+    for required_token in (
+        "ort.env.wasm.numThreads = 1",
+        "ort.env.wasm.proxy = false",
+        "config.json",
+        "model_int8.onnx",
+        DEFAULT_HF_MODEL_REPO,
+    ):
+        if required_token not in js_text:
+            raise ValueError(f"app.js is missing required runtime setting: {required_token!r}.")
 
     entries = tuple(
         SpaceFileEntry(
@@ -155,9 +163,9 @@ def validate_space_bundle(space_dir: Path) -> SpaceValidationReport:
 
 
 def format_space_manifest(report: SpaceValidationReport, *, repo_id: str) -> str:
-    """Format a human-readable upload manifest for the Space directory."""
+    """Format a human-readable upload manifest for the Static Space directory."""
     lines = [
-        f"Hugging Face Space Manifest -> {repo_id}",
+        f"Hugging Face Static Space Manifest -> {repo_id}",
         f"Source directory: {report.space_dir}",
         "-" * 52,
     ]
@@ -175,12 +183,12 @@ def publish_space(
     private: bool = False,
     dry_run: bool = False,
 ) -> SpaceValidationReport:
-    """Validate (and optionally publish) the Gradio Space to Hugging Face Hub."""
+    """Validate (and optionally publish) the Static WASM Space to Hugging Face Hub."""
     report = validate_space_bundle(space_dir)
     print(format_space_manifest(report, repo_id=repo_id))
 
     if dry_run:
-        print("Dry run complete: Space validation passed, no network calls made.")
+        print("Dry run complete: Static Space validation passed, no network calls made.")
         return report
 
     hf_hub = importlib.import_module("huggingface_hub")
@@ -188,7 +196,7 @@ def publish_space(
     api.create_repo(
         repo_id=repo_id,
         repo_type="space",
-        space_sdk="gradio",
+        space_sdk="static",
         private=private,
         exist_ok=True,
     )
@@ -197,16 +205,16 @@ def publish_space(
         repo_id=repo_id,
         repo_type="space",
         ignore_patterns=["__pycache__/**", "*.pyc"],
-        commit_message="Upload PorulChunker Gradio live demo",
+        commit_message="Upload PorulChunker static WASM live demo",
     )
-    print(f"Published Space to https://huggingface.co/spaces/{repo_id}")
+    print(f"Published Static Space to https://huggingface.co/spaces/{repo_id}")
     return report
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """Construct CLI argument parser for ``training/publish_space.py``."""
     parser = argparse.ArgumentParser(
-        description="Validate and publish the Gradio Space in space/ to Hugging Face."
+        description="Validate and publish the Static WASM Space in space/ to Hugging Face."
     )
     parser.add_argument(
         "--space-dir",
@@ -234,7 +242,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for Hugging Face Space publication."""
+    """CLI entrypoint for Hugging Face Static Space publication."""
     args = build_arg_parser().parse_args(list(argv) if argv is not None else None)
     publish_space(
         space_dir=args.space_dir,

@@ -1,36 +1,21 @@
-"""Unit and smoke tests for the Gradio live demo in space/ and training/publish_space.py."""
+"""Unit tests for the Static WASM Space in space/ and training/publish_space.py."""
 
 from __future__ import annotations
 
-import json
 import re
 import sys
-import warnings
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import gradio as gr
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from space.app import (  # noqa: E402
-    _APP_CSS,
-    _PRESET_1_HEADING_FREE,
-    _PRESET_2_CODE_AND_TABLE,
-    _PRESET_3_NESTED_ARCH,
-    LIGHT_THEME,
-    MODE_HEURISTIC,
-    MODE_HYBRID_ONNX,
-    MODE_PURE_NEURAL,
-    build_demo,
-    demo,
-    run_comparison,
-)
 from training.publish_space import (  # noqa: E402
+    DEFAULT_HF_MODEL_REPO,
     format_space_manifest,
     main,
     publish_space,
@@ -40,265 +25,128 @@ from training.publish_space import (  # noqa: E402
 _SPACE_DIR = _REPO_ROOT / "space"
 
 
-def _create_valid_space_dir(space_dir: Path) -> None:
+def _create_valid_static_space_dir(space_dir: Path) -> None:
     space_dir.mkdir(parents=True, exist_ok=True)
     (space_dir / "README.md").write_text(
         "---\n"
-        "title: Test PorulChunker Demo\n"
+        "title: PorulChunker Live Demo\n"
         "emoji: ⚡\n"
         "colorFrom: slate\n"
         "colorTo: blue\n"
-        "sdk: gradio\n"
-        "app_file: app.py\n"
+        "sdk: static\n"
+        "app_file: index.html\n"
         "pinned: false\n"
         "license: apache-2.0\n"
         "models:\n"
         "  - elavarasant/porul-chunker-v0.1\n"
         "---\n\n"
-        "# Demo\n",
+        "# Static Demo\n",
         encoding="utf-8",
     )
-    (space_dir / "requirements.txt").write_text(
-        "porul-chunker[onnx]>=0.1.0\ngradio>=5.0.0\n",
+    (space_dir / "index.html").write_text(
+        "<!DOCTYPE html><html><head>"
+        '<link rel="stylesheet" href="styles.css" />'
+        '<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>'
+        '</head><body><script src="app.js"></script></body></html>',
         encoding="utf-8",
     )
-    (space_dir / "app.py").write_text(
-        "import gradio as gr\nfrom porul_chunker import PorulChunker\n",
+    (space_dir / "styles.css").write_text("body { background: #f8fafc; }\n", encoding="utf-8")
+    (space_dir / "app.js").write_text(
+        'const repo = "elavarasant/porul-chunker-v0.1";\n'
+        "ort.env.wasm.numThreads = 1;\n"
+        "ort.env.wasm.proxy = false;\n"
+        'const files = ["config.json", "model_int8.onnx"];\n',
         encoding="utf-8",
     )
 
 
-def test_space_demo_builds_gradio_blocks_without_warnings() -> None:
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", UserWarning)
-        warnings.simplefilter("always", DeprecationWarning)
-        rebuilt = build_demo()
-
-    assert isinstance(demo, gr.Blocks)
-    assert isinstance(rebuilt, gr.Blocks)
-    gradio_warnings = [
-        str(w.message)
-        for w in caught
-        if issubclass(w.category, DeprecationWarning)
-        or "moved from the Blocks constructor" in str(w.message)
-        or "deprecated" in str(w.message).lower()
-    ]
-    assert gradio_warnings == []
-
-
-def test_light_theme_and_css_force_light_contrast_in_dark_mode() -> None:
-    theme_css_fn: Any = LIGHT_THEME._get_theme_css
-    theme_css = str(theme_css_fn())
-    assert ":root.dark" in theme_css
-    dark_section = theme_css.split(":root.dark", 1)[1]
-    assert "--body-background-fill: #f8fafc;" in dark_section
-    assert "--background-fill-primary: #ffffff;" in dark_section
-    assert "--body-text-color: #0f172a;" in dark_section
-    assert "--button-primary-background-fill: #0f172a;" in dark_section
-    assert "--button-primary-text-color: #ffffff;" in dark_section
-
-    assert "color-scheme: light !important;" in _APP_CSS
-    assert ":root.dark" in _APP_CSS
-    assert "--body-background-fill: #f8fafc !important;" in _APP_CSS
-    assert "--body-text-color: #0f172a !important;" in _APP_CSS
-
-    comp_html, insp_html, _ = run_comparison(
-        _PRESET_1_HEADING_FREE,
-        256,
-        0.55,
-        MODE_HYBRID_ONNX,
-        True,
-    )
-    assert "color: #0f172a !important;" in comp_html
-    assert "porul-card-ok" in comp_html
-    assert "porul-card-neutral" in comp_html
-    assert "color: #0f172a !important;" in insp_html
-
-
-def test_preset_1_heading_free_splits_into_three_semantic_chunks() -> None:
-    comp_html, insp_html, raw_json = run_comparison(
-        _PRESET_1_HEADING_FREE,
-        256,
-        0.55,
-        MODE_HYBRID_ONNX,
-        True,
-    )
-
-    assert comp_html.strip()
-    assert insp_html.strip()
-    assert "0 broken code/table blocks" in comp_html
-    assert "SPLIT" in insp_html
-    assert "CONTINUE" in insp_html
-
-    latency_match = re.search(r"chunks · ([0-9]+\.[0-9]+) ms", comp_html)
-    assert latency_match is not None
-    assert float(latency_match.group(1)) > 0.0
-
-    chunks = json.loads(raw_json)
-    assert isinstance(chunks, list)
-    assert len(chunks) == 3
-
-    expected_keys = {
-        "chunk_id",
-        "embed_text",
-        "raw_content",
-        "chunk_type",
-        "token_count",
-        "metadata",
-    }
-    for chunk in chunks:
-        assert expected_keys.issubset(chunk.keys())
-        assert chunk["token_count"] > 0
-
-    assert "PostgreSQL Write-Ahead Logging" in chunks[0]["raw_content"]
-    assert "Span<T>" in chunks[1]["raw_content"]
-    assert "HNSW" in chunks[2]["raw_content"]
-
-
-def test_preset_2_preserves_atomic_code_and_repeats_table_headers() -> None:
-    comp_html, insp_html, raw_json = run_comparison(
-        _PRESET_2_CODE_AND_TABLE,
-        256,
-        0.55,
-        MODE_HYBRID_ONNX,
-        True,
-    )
-
-    assert insp_html.strip()
-    assert "0 broken code/table blocks" in comp_html
-    assert "BROKEN CODE / TABLE" in comp_html
-
-    broken_matches = re.findall(r">(\d+) broken code/table blocks<", comp_html)
-    assert len(broken_matches) == 2
-    assert int(broken_matches[0]) == 0
-    assert int(broken_matches[1]) >= 1
-
-    chunks = json.loads(raw_json)
-    code_chunks = [c for c in chunks if c["metadata"]["has_code"]]
-    assert len(code_chunks) == 1
-    assert "def build_rag_chunks" in code_chunks[0]["raw_content"]
-    assert '"has_table": chunk.metadata.has_table' in code_chunks[0]["raw_content"]
-
-    # Force a tight max_tokens budget so the 8-row Markdown table splits across sub-chunks.
-    _, _, small_json = run_comparison(
-        _PRESET_2_CODE_AND_TABLE,
-        128,
-        0.55,
-        MODE_HYBRID_ONNX,
-        True,
-    )
-    small_chunks = json.loads(small_json)
-    table_chunks = [c for c in small_chunks if c["metadata"]["has_table"]]
-    assert len(table_chunks) >= 2
-    for t_chunk in table_chunks:
-        lines = [line.strip() for line in t_chunk["raw_content"].splitlines() if line.strip()]
-        assert lines[0].startswith("| Engine | Mode |")
-        assert lines[1].startswith("| ---")
-
-
-def test_preset_3_breadcrumbs_and_show_embed_text_toggle() -> None:
-    comp_with_embed, insp_html, raw_json = run_comparison(
-        _PRESET_3_NESTED_ARCH,
-        256,
-        0.55,
-        MODE_HYBRID_ONNX,
-        True,
-    )
-    comp_raw_only, _, _ = run_comparison(
-        _PRESET_3_NESTED_ARCH,
-        256,
-        0.55,
-        MODE_HYBRID_ONNX,
-        False,
-    )
-
-    right_with_embed = comp_with_embed.split("PorulChunker Output", 1)[1]
-    right_raw_only = comp_raw_only.split("PorulChunker Output", 1)[1]
-
-    assert insp_html.strip()
-    assert "[Section: Distributed Search Architecture" in right_with_embed
-    assert "[Section: Distributed Search Architecture" not in right_raw_only
-
-    chunks = json.loads(raw_json)
-    assert any(chunk["embed_text"].startswith("[Section:") for chunk in chunks)
-    assert all(not chunk["raw_content"].startswith("[Section:") for chunk in chunks)
-
-
-def test_detector_modes_and_empty_input() -> None:
-    _, _, neural_json = run_comparison(
-        _PRESET_1_HEADING_FREE,
-        256,
-        0.55,
-        MODE_PURE_NEURAL,
-        True,
-    )
-    neural_chunks = json.loads(neural_json)
-    assert len(neural_chunks) == 3
-
-    _, _, heuristic_json = run_comparison(
-        _PRESET_3_NESTED_ARCH,
-        256,
-        0.55,
-        MODE_HEURISTIC,
-        True,
-    )
-    heuristic_chunks = json.loads(heuristic_json)
-    assert len(heuristic_chunks) >= 2
-
-    empty_comp, empty_insp, empty_json = run_comparison(
-        "   \n\t ",
-        256,
-        0.55,
-        MODE_HYBRID_ONNX,
-        True,
-    )
-    assert empty_json == "[]"
-    assert "Paste Markdown" in empty_comp
-    assert "Paste Markdown" in empty_insp
-
-
-def test_validate_real_space_bundle_passes() -> None:
+def test_real_static_space_bundle_structure_and_frontmatter() -> None:
     report = validate_space_bundle(_SPACE_DIR)
     rel_paths = {entry.relative_path for entry in report.files}
-    assert {"README.md", "requirements.txt", "app.py"}.issubset(rel_paths)
+
+    assert rel_paths == {"README.md", "app.js", "index.html", "styles.css"}
+    assert not (_SPACE_DIR / "app.py").exists()
+    assert not (_SPACE_DIR / "requirements.txt").exists()
     assert report.total_bytes > 0
+
+    readme_text = (_SPACE_DIR / "README.md").read_text(encoding="utf-8")
+    assert "sdk: static" in readme_text
+    assert "app_file: index.html" in readme_text
+    assert DEFAULT_HF_MODEL_REPO in readme_text
 
     manifest = format_space_manifest(report, repo_id="preview/porul-chunker-demo")
     assert "preview/porul-chunker-demo" in manifest
-    assert "app.py" in manifest
+    assert "index.html" in manifest
+    assert "app.js" in manifest
 
 
-def test_validate_space_bundle_rejects_invalid_bundles(tmp_path: Path) -> None:
+def test_real_static_space_html_css_and_wasm_integrity() -> None:
+    html_text = (_SPACE_DIR / "index.html").read_text(encoding="utf-8")
+    css_text = (_SPACE_DIR / "styles.css").read_text(encoding="utf-8")
+    js_text = (_SPACE_DIR / "app.js").read_text(encoding="utf-8")
+
+    # CDN & HTML hooks
+    assert "cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js" in html_text
+    assert 'href="styles.css"' in html_text
+    assert 'src="app.js"' in html_text
+    assert "1. Heading-Free Prose" in html_text
+    assert "2. Code &amp; Table Integrity" in html_text
+    assert "3. Multi-Section Doc" in html_text
+    assert "Compare Chunkers" in html_text
+    assert "Copy JSON" in html_text
+
+    # Crisp light aesthetic
+    assert "color-scheme: light" in css_text
+    assert "--bg-page: #f8fafc;" in css_text
+    assert "--bg-card: #ffffff;" in css_text
+    assert "--text-primary: #0f172a;" in css_text
+
+    # Critical WASM settings (no SharedArrayBuffer COOP/COEP dependency) & HF artifact fetches
+    assert "ort.env.wasm.wasmPaths" in js_text
+    assert "ort.env.wasm.numThreads = 1" in js_text
+    assert "ort.env.wasm.proxy = false" in js_text
+    assert "caches" in js_text
+    assert "porul-chunker-v0.1" in js_text
+    for required_file in ("config.json", "porul_config.json", "vocab.txt", "model_int8.onnx"):
+        assert required_file in js_text
+
+    # WordPiece special tokens + sliding-window inference + ChunkPlanner parity
+    assert re.search(r"cls_token_id\s*\?\?.*101", js_text)
+    assert re.search(r"sep_token_id\s*\?\?.*102", js_text)
+    assert "max_seq_len" in js_text
+    assert "max_unit_tokens" in js_text
+    assert "splitMarkdownTable" in js_text
+    assert "[Section:" in js_text
+
+
+def test_validate_space_bundle_rejects_invalid_static_bundles(tmp_path: Path) -> None:
     missing_dir = tmp_path / "does_not_exist"
     with pytest.raises(FileNotFoundError, match="does not exist"):
         validate_space_bundle(missing_dir)
 
     bundle = tmp_path / "space"
-    _create_valid_space_dir(bundle)
-    (bundle / "app.py").unlink()
-    with pytest.raises(FileNotFoundError, match=r"app\.py"):
+    _create_valid_static_space_dir(bundle)
+    (bundle / "index.html").unlink()
+    with pytest.raises(FileNotFoundError, match=r"index\.html"):
         validate_space_bundle(bundle)
 
-    _create_valid_space_dir(bundle)
+    _create_valid_static_space_dir(bundle)
     (bundle / "README.md").write_text("# No YAML frontmatter\n", encoding="utf-8")
     with pytest.raises(ValueError, match="YAML frontmatter"):
         validate_space_bundle(bundle)
 
-    _create_valid_space_dir(bundle)
+    _create_valid_static_space_dir(bundle)
     readme = (bundle / "README.md").read_text(encoding="utf-8")
     (bundle / "README.md").write_text(
-        readme.replace("sdk: gradio", "sdk: streamlit"),
+        readme.replace("sdk: static", "sdk: gradio"),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="Expected sdk='gradio'"):
+    with pytest.raises(ValueError, match="Expected sdk='static'"):
         validate_space_bundle(bundle)
 
-    _create_valid_space_dir(bundle)
-    (bundle / "README.md").write_text(
-        "---\ntitle: Incomplete\nsdk: gradio\napp_file: app.py\npinned: false\n---\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="missing required key"):
+    _create_valid_static_space_dir(bundle)
+    (bundle / "app.js").write_text("console.log('broken');\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"ort\.env\.wasm\.numThreads = 1"):
         validate_space_bundle(bundle)
 
 
@@ -308,9 +156,8 @@ def test_publish_space_dry_run_makes_no_network_calls(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     bundle = tmp_path / "space"
-    _create_valid_space_dir(bundle)
+    _create_valid_static_space_dir(bundle)
 
-    # Ensure --dry-run succeeds even if huggingface_hub cannot be imported.
     monkeypatch.setitem(sys.modules, "huggingface_hub", None)
 
     exit_code = main(
@@ -328,12 +175,12 @@ def test_publish_space_dry_run_makes_no_network_calls(
     assert "Dry run complete" in captured.out
 
 
-def test_publish_space_uploads_via_hf_api_mock(
+def test_publish_space_uploads_static_sdk_via_hf_api_mock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bundle = tmp_path / "space"
-    _create_valid_space_dir(bundle)
+    _create_valid_static_space_dir(bundle)
 
     recorded_calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -351,7 +198,7 @@ def test_publish_space_uploads_via_hf_api_mock(
     report = publish_space(
         space_dir=bundle,
         repo_id="elavarasant/porul-chunker-demo",
-        private=True,
+        private=False,
         dry_run=False,
     )
 
@@ -362,8 +209,8 @@ def test_publish_space_uploads_via_hf_api_mock(
     assert create_kwargs == {
         "repo_id": "elavarasant/porul-chunker-demo",
         "repo_type": "space",
-        "space_sdk": "gradio",
-        "private": True,
+        "space_sdk": "static",
+        "private": False,
         "exist_ok": True,
     }
 

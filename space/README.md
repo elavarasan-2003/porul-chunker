@@ -3,8 +3,8 @@ title: PorulChunker Live Demo
 emoji: ⚡
 colorFrom: slate
 colorTo: blue
-sdk: gradio
-app_file: app.py
+sdk: static
+app_file: index.html
 pinned: false
 license: apache-2.0
 models:
@@ -13,9 +13,9 @@ models:
 
 # PorulChunker Live Demo
 
-Interactive side-by-side comparison of **PorulChunker** (`v0.1.0`) hybrid structural + INT8 ONNX semantic chunking vs a naive fixed-size token splitter.
+100% client-side interactive comparison of **PorulChunker** (`v0.1.0`) running our **32.3 MB INT8 ONNX** boundary detection model directly in your browser via **WebAssembly (`onnxruntime-web`)**, contrasted against naive fixed-size token chunking.
 
-- **Python (PyPI)**: [`porul-chunker`](https://pypi.org/project/porul-chunker/) (`pip install "porul-chunker[onnx]"`)
-- **.NET / C# (NuGet)**: [`PorulChunker`](https://www.nuget.org/packages/PorulChunker/0.1.0) (`dotnet add package PorulChunker`)
 - **ONNX Model**: [`elavarasant/porul-chunker-v0.1`](https://huggingface.co/elavarasant/porul-chunker-v0.1)
+- **Python (PyPI)**: [`porul-chunker`](https://pypi.org/project/porul-chunker/) (`pip install "porul-chunker[onnx]"`)
+- **.NET 8 (NuGet)**: [`PorulChunker`](https://www.nuget.org/packages/PorulChunker/0.1.0) (`dotnet add package PorulChunker`)
 - **Source Code**: [`elavarasan-2003/porul-chunker`](https://github.com/elavarasan-2003/porul-chunker)
