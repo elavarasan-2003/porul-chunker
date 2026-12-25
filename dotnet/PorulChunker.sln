@@ -1,0 +1,24 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PorulChunker", "src\PorulChunker\PorulChunker.csproj", "{B7C6A1D2-4E81-4A9A-9D0E-1C5B2E9B7F01}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PorulChunker.Tests", "tests\PorulChunker.Tests\PorulChunker.Tests.csproj", "{F3A9C4E1-8B27-4C19-8D41-2A7F5E3B6D02}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B7C6A1D2-4E81-4A9A-9D0E-1C5B2E9B7F01}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7C6A1D2-4E81-4A9A-9D0E-1C5B2E9B7F01}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7C6A1D2-4E81-4A9A-9D0E-1C5B2E9B7F01}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7C6A1D2-4E81-4A9A-9D0E-1C5B2E9B7F01}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F3A9C4E1-8B27-4C19-8D41-2A7F5E3B6D02}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F3A9C4E1-8B27-4C19-8D41-2A7F5E3B6D02}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F3A9C4E1-8B27-4C19-8D41-2A7F5E3B6D02}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F3A9C4E1-8B27-4C19-8D41-2A7F5E3B6D02}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

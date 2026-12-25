@@ -54,4 +54,12 @@ data/
 models/
 *.zip
 
+# .NET build outputs & NuGet packages
+dotnet/**/bin/
+dotnet/**/obj/
+dotnet/artifacts/
+*.nupkg
+*.snupkg
+
+
 
