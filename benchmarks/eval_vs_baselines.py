@@ -428,6 +428,8 @@ def run_single_strategy(
             model_path=model_dir,
             quantized=quantized,
             intra_op_num_threads=threads,
+            max_batch_size=4,
+            use_structural_headings=True,
         )
         t_load = time.perf_counter()
         onnx_det.load()
@@ -438,7 +440,7 @@ def run_single_strategy(
 
         model_file = model_dir / ("model_int8.onnx" if quantized else "model.onnx")
         model_size_mb = model_file.stat().st_size / (1024.0 * 1024.0)
-        display_name = "Porul ONNX INT8" if quantized else "Porul ONNX FP32"
+        display_name = "Porul Hybrid INT8" if quantized else "Porul Hybrid FP32"
         return _eval_porul_pipeline(
             strategy=strategy,
             display_name=display_name,

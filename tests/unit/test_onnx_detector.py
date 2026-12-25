@@ -466,3 +466,55 @@ def test_dynamic_batch_padding_and_separate_int8_threshold(
     chunker_fp32 = PorulChunker(model_path=bundle_dir, quantized=False)
     assert chunker_int8.config.boundary_threshold == pytest.approx(0.55)
     assert chunker_fp32.config.boundary_threshold == pytest.approx(0.65)
+
+
+def test_hybrid_structural_headings_and_micro_batching(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle_dir = tmp_path / "hybrid"
+    _write_fake_bundle(
+        bundle_dir,
+        optimal_threshold=0.65,
+        optimal_threshold_int8=0.55,
+        max_seq_len=16,
+    )
+    split_tok_id = _FakeTokenizerInstance().encode("SHIFT").ids[0]
+    state = _install_fake_onnx_stack(monkeypatch, split_tokens={split_tok_id})
+
+    blocks = [
+        Block(block_id="0", block_type=BlockType.HEADING, content="H0 title", level=1),
+        Block(block_id="1", block_type=BlockType.PARAGRAPH, content="body words one two"),
+        Block(block_id="2", block_type=BlockType.HEADING, content="H1 title", level=2),
+        Block(block_id="3", block_type=BlockType.PARAGRAPH, content="more words here now"),
+        Block(block_id="4", block_type=BlockType.PARAGRAPH, content="SHIFT semantic topic"),
+        Block(block_id="5", block_type=BlockType.PARAGRAPH, content="final words in block"),
+        Block(block_id="6", block_type=BlockType.HEADING, content="H2 title", level=2),
+        Block(block_id="7", block_type=BlockType.PARAGRAPH, content="closing text block"),
+    ]
+
+    hybrid = OnnxBoundaryDetector(model_path=bundle_dir, max_batch_size=2)
+    assert hybrid.use_structural_headings is True
+    assert hybrid.max_batch_size == 2
+    hybrid_probs = hybrid.predict_boundaries(blocks)
+    assert hybrid_probs[0] == 0.0  # Index 0 stays 0.0 even when HEADING.
+    assert hybrid_probs[2] == 1.0  # Structural heading promoted to 1.0.
+    assert hybrid_probs[6] == 1.0  # Structural heading promoted to 1.0.
+    assert hybrid_probs[4] > 0.95  # Non-heading semantic shift preserved.
+
+    # Verify micro-batching capped every ONNX call to max_batch_size=2.
+    session = state["sessions"][0][2]
+    assert len(session.seen_feeds) >= 2
+    assert all(len(feed["input_ids"].tolist()) <= 2 for feed in session.seen_feeds)
+
+    # Pure neural ablation disables structural heading promotion.
+    pure_neural = OnnxBoundaryDetector(
+        model_path=bundle_dir,
+        use_structural_headings=False,
+        max_batch_size=4,
+    )
+    assert pure_neural.use_structural_headings is False
+    neural_probs = pure_neural.predict_boundaries(blocks)
+    assert neural_probs[2] < 0.05
+    assert neural_probs[6] < 0.05
+    assert neural_probs[4] > 0.95

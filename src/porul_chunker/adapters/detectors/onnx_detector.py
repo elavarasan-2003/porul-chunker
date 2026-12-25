@@ -22,7 +22,7 @@ from porul_chunker.adapters.detectors._windowing import (
     reconstruct_unit_probabilities,
 )
 from porul_chunker.core.exceptions import BoundaryDetectionError
-from porul_chunker.core.models import Block
+from porul_chunker.core.models import Block, BlockType
 
 
 class OnnxBoundaryDetector:
@@ -49,7 +49,9 @@ class OnnxBoundaryDetector:
         max_length: int | None = None,
         intra_op_num_threads: int = 2,
         inter_op_num_threads: int = 1,
-        batch_size: int = 8,
+        max_batch_size: int = 4,
+        batch_size: int | None = None,
+        use_structural_headings: bool = True,
     ) -> None:
         if model_path is not None and repo_id is not None:
             raise BoundaryDetectionError(
@@ -65,8 +67,11 @@ class OnnxBoundaryDetector:
             raise BoundaryDetectionError(
                 f"inter_op_num_threads must be >= 0, got {inter_op_num_threads}."
             )
-        if batch_size <= 0:
-            raise BoundaryDetectionError(f"batch_size must be positive, got {batch_size}.")
+        effective_batch_size = batch_size if batch_size is not None else max_batch_size
+        if effective_batch_size <= 0:
+            raise BoundaryDetectionError(
+                f"max_batch_size must be positive, got {effective_batch_size}."
+            )
 
         self._force_local = False
         self._force_hub = False
@@ -97,7 +102,8 @@ class OnnxBoundaryDetector:
         self._providers = tuple(providers) if providers is not None else ("CPUExecutionProvider",)
         self._intra_op_num_threads = intra_op_num_threads
         self._inter_op_num_threads = inter_op_num_threads
-        self._batch_size = batch_size
+        self._max_batch_size = effective_batch_size
+        self._use_structural_headings = use_structural_headings
 
         self._max_length_override = max_length
         self._max_seq_len = max_length if max_length is not None else DEFAULT_MAX_SEQ_LEN
@@ -148,6 +154,16 @@ class OnnxBoundaryDetector:
     def inter_op_num_threads(self) -> int:
         """Configured ONNX Runtime inter-op thread count."""
         return self._inter_op_num_threads
+
+    @property
+    def max_batch_size(self) -> int:
+        """Maximum number of windows processed per ONNX micro-batch."""
+        return self._max_batch_size
+
+    @property
+    def use_structural_headings(self) -> bool:
+        """Whether ``BlockType.HEADING`` blocks (at index > 0) receive ``1.0``."""
+        return self._use_structural_headings
 
     @property
     def porul_config(self) -> dict[str, Any]:
@@ -324,8 +340,8 @@ class OnnxBoundaryDetector:
 
             input_names = {inp.name for inp in self._session.get_inputs()}
             window_logits: list[list[list[float]]] = []
-            for start in range(0, len(windows), self._batch_size):
-                batch_windows = windows[start : start + self._batch_size]
+            for start in range(0, len(windows), self._max_batch_size):
+                batch_windows = windows[start : start + self._max_batch_size]
                 batch_ids, batch_mask = pad_window_batch(
                     batch_windows,
                     pad_token_id=self._pad_token_id,
@@ -345,7 +361,12 @@ class OnnxBoundaryDetector:
                 for window, seq_logits in zip(batch_windows, batch_logits_list, strict=True):
                     window_logits.append(seq_logits[: len(window.input_ids)])
 
-            return reconstruct_unit_probabilities(len(blocks), windows, window_logits)
+            probs = reconstruct_unit_probabilities(len(blocks), windows, window_logits)
+            if self._use_structural_headings:
+                for idx in range(1, len(blocks)):
+                    if blocks[idx].block_type == BlockType.HEADING:
+                        probs[idx] = 1.0
+            return probs
         except BoundaryDetectionError:
             raise
         except Exception as exc:
