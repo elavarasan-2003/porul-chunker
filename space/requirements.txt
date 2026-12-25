@@ -1,0 +1,2 @@
+porul-chunker[onnx]>=0.1.0
+gradio>=5.0.0

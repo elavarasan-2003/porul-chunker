@@ -1,0 +1,249 @@
+"""Validate and publish the Gradio demo in ``space/`` to Hugging Face Spaces."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import importlib
+import re
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+DEFAULT_SPACE_REPO_ID = "elavarasant/porul-chunker-demo"
+
+REQUIRED_SPACE_FILES: tuple[str, ...] = (
+    "README.md",
+    "requirements.txt",
+    "app.py",
+)
+
+REQUIRED_SPACE_FRONTMATTER_KEYS: tuple[str, ...] = (
+    "title",
+    "emoji",
+    "colorFrom",
+    "colorTo",
+    "sdk",
+    "app_file",
+    "license",
+    "models",
+)
+
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class SpaceFileEntry:
+    """Validated file entry inside the Hugging Face Space directory."""
+
+    relative_path: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class SpaceValidationReport:
+    """Summary of a validated Space directory prior to Hugging Face upload."""
+
+    space_dir: Path
+    files: tuple[SpaceFileEntry, ...]
+
+    @property
+    def total_bytes(self) -> int:
+        """Total byte size across all Space files."""
+        return sum(entry.size_bytes for entry in self.files)
+
+
+def _parse_frontmatter(readme_text: str) -> dict[str, Any]:
+    match = _FRONTMATTER_RE.match(readme_text)
+    if match is None:
+        raise ValueError(
+            "space/README.md is missing valid leading YAML frontmatter ('--- ... ---')."
+        )
+
+    yaml_body = match.group(1)
+    try:
+        yaml_mod = importlib.import_module("yaml")
+        parsed = yaml_mod.safe_load(yaml_body)
+        if not isinstance(parsed, dict):
+            raise ValueError("YAML frontmatter in space/README.md must be a mapping.")
+        return dict(parsed)
+    except ImportError:
+        fallback: dict[str, Any] = {}
+        current_key: str | None = None
+        for raw_line in yaml_body.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("- ") and current_key is not None:
+                items = fallback.setdefault(current_key, [])
+                if isinstance(items, list):
+                    items.append(stripped[2:].strip())
+                continue
+            if ":" in raw_line:
+                key, value = raw_line.split(":", 1)
+                clean_key = key.strip()
+                clean_val = value.strip()
+                current_key = clean_key
+                if clean_val.lower() in {"true", "false"}:
+                    fallback[clean_key] = clean_val.lower() == "true"
+                elif clean_val:
+                    fallback[clean_key] = clean_val
+                else:
+                    fallback[clean_key] = []
+        return fallback
+
+
+def validate_space_bundle(space_dir: Path) -> SpaceValidationReport:
+    """Validate ``README.md``, ``requirements.txt``, and ``app.py`` syntax/structure."""
+    if not space_dir.is_dir():
+        raise FileNotFoundError(f"Space directory does not exist: {space_dir}")
+
+    missing = [name for name in REQUIRED_SPACE_FILES if not (space_dir / name).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"Missing required Space file(s) in {space_dir}: {', '.join(missing)}"
+        )
+
+    for name in REQUIRED_SPACE_FILES:
+        if (space_dir / name).stat().st_size == 0:
+            raise ValueError(f"Required Space file is empty: {space_dir / name}")
+
+    frontmatter = _parse_frontmatter((space_dir / "README.md").read_text(encoding="utf-8"))
+    missing_keys = [
+        key for key in REQUIRED_SPACE_FRONTMATTER_KEYS if not frontmatter.get(key)
+    ]
+    if "pinned" not in frontmatter:
+        missing_keys.append("pinned")
+    if missing_keys:
+        raise ValueError(
+            f"space/README.md YAML frontmatter missing required key(s): {', '.join(missing_keys)}"
+        )
+    if frontmatter.get("sdk") != "gradio":
+        raise ValueError(f"Expected sdk='gradio', got {frontmatter.get('sdk')!r}.")
+    if frontmatter.get("app_file") != "app.py":
+        raise ValueError(f"Expected app_file='app.py', got {frontmatter.get('app_file')!r}.")
+
+    reqs_text = (space_dir / "requirements.txt").read_text(encoding="utf-8")
+    if "porul-chunker" not in reqs_text or "gradio" not in reqs_text:
+        raise ValueError("requirements.txt must include both 'porul-chunker' and 'gradio'.")
+
+    app_path = space_dir / "app.py"
+    app_source = app_path.read_text(encoding="utf-8")
+    tree = ast.parse(app_source, filename=str(app_path))
+    imported_roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported_roots.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            imported_roots.add(node.module.split(".")[0])
+
+    if "gradio" not in imported_roots or "porul_chunker" not in imported_roots:
+        raise ValueError("app.py must import both 'gradio' and 'porul_chunker'.")
+
+    entries = tuple(
+        SpaceFileEntry(
+            relative_path=path.relative_to(space_dir).as_posix(),
+            size_bytes=path.stat().st_size,
+        )
+        for path in sorted(space_dir.rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    return SpaceValidationReport(space_dir=space_dir, files=entries)
+
+
+def format_space_manifest(report: SpaceValidationReport, *, repo_id: str) -> str:
+    """Format a human-readable upload manifest for the Space directory."""
+    lines = [
+        f"Hugging Face Space Manifest -> {repo_id}",
+        f"Source directory: {report.space_dir}",
+        "-" * 52,
+    ]
+    for entry in report.files:
+        lines.append(f"  {entry.relative_path:<30} {entry.size_bytes:>10,} B")
+    lines.append("-" * 52)
+    lines.append(f"Total ({len(report.files)} files): {report.total_bytes:,} B")
+    return "\n".join(lines)
+
+
+def publish_space(
+    *,
+    space_dir: Path,
+    repo_id: str,
+    private: bool = False,
+    dry_run: bool = False,
+) -> SpaceValidationReport:
+    """Validate (and optionally publish) the Gradio Space to Hugging Face Hub."""
+    report = validate_space_bundle(space_dir)
+    print(format_space_manifest(report, repo_id=repo_id))
+
+    if dry_run:
+        print("Dry run complete: Space validation passed, no network calls made.")
+        return report
+
+    hf_hub = importlib.import_module("huggingface_hub")
+    api = hf_hub.HfApi()
+    api.create_repo(
+        repo_id=repo_id,
+        repo_type="space",
+        space_sdk="gradio",
+        private=private,
+        exist_ok=True,
+    )
+    api.upload_folder(
+        folder_path=str(space_dir),
+        repo_id=repo_id,
+        repo_type="space",
+        ignore_patterns=["__pycache__/**", "*.pyc"],
+        commit_message="Upload PorulChunker Gradio live demo",
+    )
+    print(f"Published Space to https://huggingface.co/spaces/{repo_id}")
+    return report
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Construct CLI argument parser for ``training/publish_space.py``."""
+    parser = argparse.ArgumentParser(
+        description="Validate and publish the Gradio Space in space/ to Hugging Face."
+    )
+    parser.add_argument(
+        "--space-dir",
+        type=Path,
+        default=Path("space"),
+        help="Path to local Space directory (default: space).",
+    )
+    parser.add_argument(
+        "--repo-id",
+        type=str,
+        default=DEFAULT_SPACE_REPO_ID,
+        help=f"Target Hugging Face Space repo ID (default: {DEFAULT_SPACE_REPO_ID}).",
+    )
+    parser.add_argument(
+        "--private",
+        action="store_true",
+        help="Create the Space as private if it does not exist.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate Space files without making network calls.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for Hugging Face Space publication."""
+    args = build_arg_parser().parse_args(list(argv) if argv is not None else None)
+    publish_space(
+        space_dir=args.space_dir,
+        repo_id=args.repo_id,
+        private=args.private,
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
