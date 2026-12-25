@@ -47,7 +47,7 @@ class OnnxBoundaryDetector:
         cache_dir: Path | None = None,
         providers: Sequence[str] | None = None,
         max_length: int | None = None,
-        intra_op_num_threads: int = 1,
+        intra_op_num_threads: int = 2,
         inter_op_num_threads: int = 1,
         batch_size: int = 8,
     ) -> None:

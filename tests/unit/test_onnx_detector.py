@@ -273,7 +273,7 @@ def test_onnx_detector_local_quantized_and_fp32_mocked(
     assert sess_opts is not None
     assert sess_opts.graph_optimization_level == "ORT_ENABLE_ALL"
     assert sess_opts.execution_mode == "ORT_SEQUENTIAL"
-    assert sess_opts.intra_op_num_threads == 1
+    assert sess_opts.intra_op_num_threads == 2
     assert sess_opts.inter_op_num_threads == 1
 
     _, tok_instance = state["tokenizers"][0]
@@ -454,12 +454,13 @@ def test_dynamic_batch_padding_and_separate_int8_threshold(
     det_int8 = OnnxBoundaryDetector(
         model_path=bundle_dir,
         quantized=True,
-        intra_op_num_threads=2,
+        intra_op_num_threads=1,
     )
     det_fp32 = OnnxBoundaryDetector(model_path=bundle_dir, quantized=False)
     assert det_int8.optimal_threshold == pytest.approx(0.55)
     assert det_fp32.optimal_threshold == pytest.approx(0.65)
-    assert det_int8.intra_op_num_threads == 2
+    assert det_int8.intra_op_num_threads == 1
+    assert det_fp32.intra_op_num_threads == 2
 
     chunker_int8 = PorulChunker(model_path=bundle_dir, quantized=True)
     chunker_fp32 = PorulChunker(model_path=bundle_dir, quantized=False)
