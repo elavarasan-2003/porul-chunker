@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from porul_chunker.adapters.detectors import OnnxBoundaryDetector
 from porul_chunker.core.config import ChunkerConfig
 from porul_chunker.core.exceptions import PorulChunkerError
 from porul_chunker.pipeline.facade import PorulChunker
@@ -47,8 +48,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--boundary-threshold",
         type=float,
-        default=0.5,
-        help="Boundary probability threshold in [0.0, 1.0] (default: 0.5).",
+        default=None,
+        help=(
+            "Boundary probability threshold in [0.0, 1.0] "
+            "(defaults to porul_config.json optimal_threshold when --model-path is set, else 0.5)."
+        ),
+    )
+    parser.add_argument(
+        "--model-path",
+        type=Path,
+        default=None,
+        help="Optional local ONNX model directory (e.g. models/porul-v0.1).",
+    )
+    parser.add_argument(
+        "--no-quantized",
+        action="store_true",
+        help="Use FP32 model.onnx instead of model_int8.onnx when --model-path is set.",
     )
     parser.add_argument(
         "--tokenizer",
@@ -83,15 +98,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
+        onnx_detector: OnnxBoundaryDetector | None = None
+        if args.model_path is not None:
+            onnx_detector = OnnxBoundaryDetector(
+                model_path=args.model_path,
+                quantized=not args.no_quantized,
+            )
+            threshold = (
+                args.boundary_threshold
+                if args.boundary_threshold is not None
+                else onnx_detector.optimal_threshold
+            )
+        else:
+            threshold = args.boundary_threshold if args.boundary_threshold is not None else 0.5
+
         config = ChunkerConfig(
             min_tokens=args.min_tokens,
             max_tokens=args.max_tokens,
             overlap_tokens=args.overlap_tokens,
-            boundary_threshold=args.boundary_threshold,
+            boundary_threshold=threshold,
             include_heading_context=not args.no_heading_context,
             tokenizer_name=args.tokenizer,
         )
-        chunker = PorulChunker(config=config)
+        chunker = PorulChunker(config=config, detector=onnx_detector)
         chunks = chunker.chunk_file(args.file)
     except (PorulChunkerError, ValidationError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -166,12 +166,18 @@ def test_onnx_boundary_detector_lazy_stub() -> None:
     with pytest.raises(BoundaryDetectionError):
         detector.predict_boundaries(dummy_blocks)
 
-    # Simulate loaded state to verify Phase 2 NotImplementedError guard.
+    # Simulate invalid manual injection to verify typed BoundaryDetectionError guard.
     detector._session = object()
     detector._tokenizer = object()
     assert detector.is_loaded
-    with pytest.raises(NotImplementedError):
-        detector.predict_boundaries(dummy_blocks)
+    assert detector.predict_boundaries(dummy_blocks) == [0.0]
+
+    two_blocks = [
+        *dummy_blocks,
+        Block(block_id="b1", block_type=BlockType.PARAGRAPH, content="World"),
+    ]
+    with pytest.raises(BoundaryDetectionError):
+        detector.predict_boundaries(two_blocks)
 
 
 def test_table_splitter_repeats_headers_on_every_subchunk() -> None:

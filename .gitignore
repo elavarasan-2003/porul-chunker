@@ -50,3 +50,8 @@ Thumbs.db
 # Datasets & raw cloned corpora
 data/
 
+# Trained model weights & upload archives
+models/
+*.zip
+
+
