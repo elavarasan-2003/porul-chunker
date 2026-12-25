@@ -1,7 +1,7 @@
 ---
 title: PorulChunker Live Demo
 emoji: ⚡
-colorFrom: slate
+colorFrom: gray
 colorTo: blue
 sdk: static
 app_file: index.html
