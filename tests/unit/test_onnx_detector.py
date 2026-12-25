@@ -18,7 +18,7 @@ from porul_chunker import (
     ChunkerConfig,
     PorulChunker,
 )
-from porul_chunker.adapters.detectors import OnnxBoundaryDetector
+from porul_chunker.adapters.detectors import DEFAULT_HF_REPO_ID, OnnxBoundaryDetector
 from porul_chunker.adapters.detectors._windowing import (
     PackedInferenceWindow,
     pad_window_batch,
@@ -311,6 +311,40 @@ def test_onnx_detector_hub_download_and_validation_errors(
     assert probs[0] == 0.0
     assert hub_detector.optimal_threshold == pytest.approx(0.70)
     assert state["snapshots"][0]["repo_id"] == "elavarasan-2003/porul-boundary-v1"
+    assert state["snapshots"][0]["allow_patterns"] == [
+        "config.json",
+        "model_int8.onnx",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "porul_config.json",
+    ]
+
+    # Verify quantized=False requests only model.onnx (never model_int8.onnx) + config.json.
+    fp32_hub_detector = OnnxBoundaryDetector(
+        repo_id="elavarasan-2003/porul-boundary-v1",
+        quantized=False,
+    )
+    fp32_hub_detector.load()
+    assert state["snapshots"][1]["allow_patterns"] == [
+        "config.json",
+        "model.onnx",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "porul_config.json",
+    ]
+
+    # Verify PorulChunker(detector="onnx") defaults cleanly to DEFAULT_HF_REPO_ID.
+    default_chunker = PorulChunker(detector="onnx")
+    assert isinstance(default_chunker.detector, OnnxBoundaryDetector)
+    assert default_chunker.detector.model_id_or_path == DEFAULT_HF_REPO_ID
+    assert state["snapshots"][2]["repo_id"] == DEFAULT_HF_REPO_ID
+    assert state["snapshots"][2]["allow_patterns"] == [
+        "config.json",
+        "model_int8.onnx",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "porul_config.json",
+    ]
 
     # Special token mismatch raises BoundaryDetectionError.
     _install_fake_onnx_stack(monkeypatch, cls_id=999, snapshot_dir=snapshot_dir)

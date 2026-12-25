@@ -26,6 +26,22 @@ def _create_valid_bundle(bundle_dir: Path) -> None:
     bundle_dir.mkdir(parents=True, exist_ok=True)
     (bundle_dir / "model_int8.onnx").write_bytes(b"int8-onnx-bytes")
     (bundle_dir / "model.onnx").write_bytes(b"fp32-onnx-bytes")
+    (bundle_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "bert",
+                "architectures": ["BertForTokenClassification"],
+                "num_labels": 2,
+                "id2label": {"0": "CONTINUE", "1": "BOUNDARY"},
+                "label2id": {"CONTINUE": 0, "BOUNDARY": 1},
+                "base_model": "BAAI/bge-small-en-v1.5",
+                "optimal_threshold": 0.65,
+                "optimal_threshold_int8": 0.55,
+                "max_seq_len": 512,
+            }
+        ),
+        encoding="utf-8",
+    )
     (bundle_dir / "porul_config.json").write_text(
         json.dumps(
             {
@@ -141,8 +157,14 @@ def test_dry_run_validation_passes_and_fails_on_missing_or_corrupt_files(
     with pytest.raises(ValueError, match="does not match"):
         validate_model_bundle(bundle_dir)
 
-    # Restore vocab.txt and break README frontmatter.
+    # Restore vocab.txt, test missing config.json, and break README frontmatter.
     extract_vocab_txt(bundle_dir / "tokenizer.json", bundle_dir / "vocab.txt")
+    cfg_backup = (bundle_dir / "config.json").read_text(encoding="utf-8")
+    (bundle_dir / "config.json").unlink()
+    with pytest.raises(FileNotFoundError, match=r"config\.json"):
+        validate_model_bundle(bundle_dir)
+    (bundle_dir / "config.json").write_text(cfg_backup, encoding="utf-8")
+
     (bundle_dir / "README.md").write_text("# Missing Frontmatter\n", encoding="utf-8")
     with pytest.raises(ValueError, match="YAML frontmatter"):
         validate_model_bundle(bundle_dir)

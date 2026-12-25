@@ -24,6 +24,8 @@ from porul_chunker.adapters.detectors._windowing import (
 from porul_chunker.core.exceptions import BoundaryDetectionError
 from porul_chunker.core.models import Block, BlockType
 
+DEFAULT_HF_REPO_ID = "elavarasant/porul-chunker-v0.1"
+
 
 class OnnxBoundaryDetector:
     """CPU-first ONNX Runtime ``BoundaryDetectorPort`` for semantic boundary prediction.
@@ -85,7 +87,8 @@ class OnnxBoundaryDetector:
             resolved_target = model_id_or_path
             self._force_local = isinstance(model_id_or_path, Path)
         else:
-            resolved_target = "porul-chunker/boundary-detector-v1"
+            resolved_target = DEFAULT_HF_REPO_ID
+            self._force_hub = True
 
         self._model_id_or_path: str | Path = resolved_target
         self._quantized = quantized
@@ -180,9 +183,11 @@ class OnnxBoundaryDetector:
             return
         candidate = Path(self._model_id_or_path)
         config_dir = candidate.parent if candidate.is_file() else candidate
-        config_path = config_dir / self._config_filename
-        if config_path.is_file():
-            self._apply_config_file(config_path)
+        for filename in (self._config_filename, "config.json"):
+            config_path = config_dir / filename
+            if config_path.is_file():
+                self._apply_config_file(config_path)
+                return
 
     def _apply_config_file(self, config_path: Path) -> None:
         try:
@@ -405,22 +410,29 @@ class OnnxBoundaryDetector:
 
         hf_hub = self._lazy_import("huggingface_hub")
         cache_dir_str = str(self._cache_dir) if self._cache_dir is not None else None
-        allow_patterns = [
-            self._config_filename,
-            self._tokenizer_filename,
-            "model.onnx",
-            "model_int8.onnx",
-            self._model_filename,
-            "tokenizer_config.json",
-            "special_tokens_map.json",
-        ]
+        selected_model_file = (
+            self._model_filename
+            if self._explicit_model_filename is not None
+            else ("model_int8.onnx" if self._quantized else "model.onnx")
+        )
+        allow_patterns = list(
+            dict.fromkeys(
+                [
+                    "config.json",
+                    selected_model_file,
+                    self._tokenizer_filename,
+                    "tokenizer_config.json",
+                    self._config_filename,
+                ]
+            )
+        )
         try:
             snapshot_dir = Path(
                 hf_hub.snapshot_download(
                     repo_id=str(self._model_id_or_path),
                     revision=self._revision,
                     cache_dir=cache_dir_str,
-                    allow_patterns=list(dict.fromkeys(allow_patterns)),
+                    allow_patterns=allow_patterns,
                 )
             )
         except Exception as exc:
@@ -430,6 +442,8 @@ class OnnxBoundaryDetector:
             ) from exc
 
         config_path = snapshot_dir / self._config_filename
+        if not config_path.is_file():
+            config_path = snapshot_dir / "config.json"
         if config_path.is_file():
             self._apply_config_file(config_path)
 

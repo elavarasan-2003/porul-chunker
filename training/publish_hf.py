@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 REQUIRED_BUNDLE_FILES: tuple[str, ...] = (
+    "config.json",
     "model_int8.onnx",
     "model.onnx",
     "porul_config.json",
@@ -177,6 +178,16 @@ def validate_model_bundle(model_dir: Path) -> BundleValidationReport:
     for name in REQUIRED_BUNDLE_FILES:
         if (model_dir / name).stat().st_size == 0:
             raise ValueError(f"Required model bundle file is empty: {model_dir / name}")
+
+    hf_cfg = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+    if not isinstance(hf_cfg, dict) or not all(
+        key in hf_cfg
+        for key in ("model_type", "architectures", "num_labels", "id2label", "label2id")
+    ):
+        raise ValueError(
+            "config.json must contain 'model_type', 'architectures', 'num_labels', "
+            "'id2label', and 'label2id'."
+        )
 
     porul_cfg = json.loads((model_dir / "porul_config.json").read_text(encoding="utf-8"))
     if not isinstance(porul_cfg, dict) or "model_name" not in porul_cfg:

@@ -5,18 +5,18 @@ build-backend = "hatchling.build"
 [project]
 name = "porul-chunker"
 version = "0.1.0"
-description = "Production-grade, structure-aware RAG chunking library built with Hexagonal Architecture."
+description = "Structure-aware, adaptive RAG chunking library with hybrid ONNX semantic boundary detection."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 authors = [
-    { name = "PorulChunker Contributors" },
+    { name = "Elavarasan Thamizharasan" },
 ]
-keywords = ["rag", "chunking", "nlp", "document-processing", "hexagonal-architecture"]
+keywords = ["rag", "chunking", "semantic-chunking", "onnx", "llm", "nlp"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -42,6 +42,14 @@ dev = [
     "mypy>=1.11",
     "ruff>=0.6",
 ]
+
+[project.scripts]
+porul-chunk = "porul_chunker.cli.main:main"
+
+[project.urls]
+Homepage = "https://github.com/elavarasan-2003/porul-chunker"
+Repository = "https://github.com/elavarasan-2003/porul-chunker"
+"Hugging Face Model" = "https://huggingface.co/elavarasant/porul-chunker-v0.1"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/porul_chunker"]

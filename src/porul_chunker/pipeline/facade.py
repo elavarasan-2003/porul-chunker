@@ -43,7 +43,9 @@ class PorulChunker:
 
         if config is None:
             if isinstance(resolved_detector, OnnxBoundaryDetector):
-                if not resolved_detector.porul_config and repo_id is not None:
+                if not resolved_detector.porul_config and (
+                    repo_id is not None or not Path(resolved_detector.model_id_or_path).exists()
+                ):
                     resolved_detector.load()
                 self.config = ChunkerConfig(
                     boundary_threshold=resolved_detector.optimal_threshold
