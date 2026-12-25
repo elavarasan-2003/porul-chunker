@@ -185,3 +185,31 @@ def reconstruct_unit_probabilities(
 
     probs[0] = 0.0
     return probs
+
+
+def pad_window_batch(
+    windows: Sequence[PackedInferenceWindow],
+    *,
+    pad_token_id: int = DEFAULT_PAD_TOKEN_ID,
+) -> tuple[list[list[int]], list[list[int]]]:
+    """Dynamically pad a batch of windows only to the batch's longest sequence.
+
+    Single-window batches and short batches never pad up to ``max_seq_len=512``.
+    """
+    if not windows:
+        return [], []
+
+    max_len = max(len(window.input_ids) for window in windows)
+    batch_input_ids: list[list[int]] = []
+    batch_attention_mask: list[list[int]] = []
+
+    for window in windows:
+        pad_len = max_len - len(window.input_ids)
+        if pad_len == 0:
+            batch_input_ids.append(list(window.input_ids))
+            batch_attention_mask.append(list(window.attention_mask))
+        else:
+            batch_input_ids.append([*window.input_ids, *([pad_token_id] * pad_len)])
+            batch_attention_mask.append([*window.attention_mask, *([0] * pad_len)])
+
+    return batch_input_ids, batch_attention_mask

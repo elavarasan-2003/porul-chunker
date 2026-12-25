@@ -19,6 +19,10 @@ from porul_chunker import (
     PorulChunker,
 )
 from porul_chunker.adapters.detectors import OnnxBoundaryDetector
+from porul_chunker.adapters.detectors._windowing import (
+    PackedInferenceWindow,
+    pad_window_batch,
+)
 from porul_chunker.cli.main import main as cli_main
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -98,12 +102,23 @@ class _FakeSession:
 
     def run(self, _outputs: Any, feed: dict[str, Any]) -> list[_FakeNumpyArray]:
         self.seen_feeds.append(feed)
-        input_ids: list[int] = feed["input_ids"].tolist()[0]
-        logits = [
-            [-3.0, 3.0] if tok_id in self._split_tokens else [3.0, -3.0]
-            for tok_id in input_ids
+        batch_input_ids: list[list[int]] = feed["input_ids"].tolist()
+        batch_logits = [
+            [
+                [-3.0, 3.0] if tok_id in self._split_tokens else [3.0, -3.0]
+                for tok_id in row
+            ]
+            for row in batch_input_ids
         ]
-        return [_FakeNumpyArray([logits])]
+        return [_FakeNumpyArray(batch_logits)]
+
+
+class _FakeSessionOptions:
+    def __init__(self) -> None:
+        self.graph_optimization_level: Any = None
+        self.execution_mode: Any = None
+        self.intra_op_num_threads: int = 0
+        self.inter_op_num_threads: int = 0
 
 
 def _install_fake_onnx_stack(
@@ -114,13 +129,30 @@ def _install_fake_onnx_stack(
     cls_id: int = 101,
     snapshot_dir: Path | None = None,
 ) -> dict[str, Any]:
-    state: dict[str, Any] = {"sessions": [], "tokenizers": [], "snapshots": []}
+    state: dict[str, Any] = {
+        "sessions": [],
+        "session_options": [],
+        "tokenizers": [],
+        "snapshots": [],
+    }
 
     fake_ort = ModuleType("onnxruntime")
+    fake_ort.SessionOptions = _FakeSessionOptions  # type: ignore[attr-defined]
+    fake_ort.GraphOptimizationLevel = SimpleNamespace(  # type: ignore[attr-defined]
+        ORT_ENABLE_ALL="ORT_ENABLE_ALL"
+    )
+    fake_ort.ExecutionMode = SimpleNamespace(  # type: ignore[attr-defined]
+        ORT_SEQUENTIAL="ORT_SEQUENTIAL"
+    )
 
-    def _make_session(model_path: str, providers: list[str] | None = None) -> _FakeSession:
+    def _make_session(
+        model_path: str,
+        providers: list[str] | None = None,
+        sess_options: _FakeSessionOptions | None = None,
+    ) -> _FakeSession:
         sess = _FakeSession(input_names=input_names, split_tokens=split_tokens)
         state["sessions"].append((model_path, providers, sess))
+        state["session_options"].append(sess_options)
         return sess
 
     fake_ort.InferenceSession = _make_session  # type: ignore[attr-defined]
@@ -157,29 +189,31 @@ def _write_fake_bundle(
     bundle_dir: Path,
     *,
     optimal_threshold: float = 0.65,
+    optimal_threshold_int8: float | None = None,
     max_seq_len: int = 512,
 ) -> None:
     bundle_dir.mkdir(parents=True, exist_ok=True)
     (bundle_dir / "model_int8.onnx").write_bytes(b"int8")
     (bundle_dir / "model.onnx").write_bytes(b"fp32")
     (bundle_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    config_payload: dict[str, Any] = {
+        "model_name": "BAAI/bge-small-en-v1.5",
+        "optimal_threshold": optimal_threshold,
+        "max_seq_len": max_seq_len,
+        "max_unit_tokens": 96,
+        "left_context_units": 2,
+        "right_context_units": 2,
+        "cls_token_id": 101,
+        "sep_token_id": 102,
+        "pad_token_id": 0,
+        "unk_token_id": 100,
+        "onnx_fp32_filename": "model.onnx",
+        "onnx_int8_filename": "model_int8.onnx",
+    }
+    if optimal_threshold_int8 is not None:
+        config_payload["optimal_threshold_int8"] = optimal_threshold_int8
     (bundle_dir / "porul_config.json").write_text(
-        json.dumps(
-            {
-                "model_name": "BAAI/bge-small-en-v1.5",
-                "optimal_threshold": optimal_threshold,
-                "max_seq_len": max_seq_len,
-                "max_unit_tokens": 96,
-                "left_context_units": 2,
-                "right_context_units": 2,
-                "cls_token_id": 101,
-                "sep_token_id": 102,
-                "pad_token_id": 0,
-                "unk_token_id": 100,
-                "onnx_fp32_filename": "model.onnx",
-                "onnx_int8_filename": "model_int8.onnx",
-            }
-        ),
+        json.dumps(config_payload),
         encoding="utf-8",
     )
 
@@ -229,8 +263,18 @@ def test_onnx_detector_local_quantized_and_fp32_mocked(
     loaded_model_path, providers, session = state["sessions"][0]
     assert Path(loaded_model_path).name == "model_int8.onnx"
     assert providers == ["CPUExecutionProvider"]
-    assert len(session.seen_feeds) >= 2  # max_seq_len=24 forced multi-window split
+    # max_seq_len=24 splits 6 blocks across >=2 windows batched together with dynamic seq_len <= 24.
+    total_batched_windows = sum(len(feed["input_ids"].tolist()) for feed in session.seen_feeds)
+    assert total_batched_windows >= 2
+    assert len(session.seen_feeds[0]["input_ids"].tolist()[0]) <= 24
     assert "token_type_ids" in session.seen_feeds[0]
+
+    sess_opts = state["session_options"][0]
+    assert sess_opts is not None
+    assert sess_opts.graph_optimization_level == "ORT_ENABLE_ALL"
+    assert sess_opts.execution_mode == "ORT_SEQUENTIAL"
+    assert sess_opts.intra_op_num_threads == 1
+    assert sess_opts.inter_op_num_threads == 1
 
     _, tok_instance = state["tokenizers"][0]
     assert tok_instance.no_truncation_called is True
@@ -337,8 +381,12 @@ def test_facade_and_cli_with_mocked_onnx_model(
     reason="Local models/porul-v0.1 weights not present",
 )
 def test_real_onnx_model_integration() -> None:
+    porul_cfg = json.loads((_REAL_MODEL_DIR / "porul_config.json").read_text(encoding="utf-8"))
+    expected_int8_threshold = float(
+        porul_cfg.get("optimal_threshold_int8", porul_cfg["optimal_threshold"])
+    )
     detector = OnnxBoundaryDetector(model_path=_REAL_MODEL_DIR, quantized=True)
-    assert detector.optimal_threshold == pytest.approx(0.65)
+    assert detector.optimal_threshold == pytest.approx(expected_int8_threshold)
 
     blocks = [
         Block(
@@ -382,6 +430,38 @@ def test_real_onnx_model_integration() -> None:
     assert probs[2] > probs[1]
 
     chunker = PorulChunker(model_path=_REAL_MODEL_DIR)
-    assert chunker.config.boundary_threshold == pytest.approx(0.65)
+    assert chunker.config.boundary_threshold == pytest.approx(expected_int8_threshold)
     chunks = chunker.chunk_text("\n\n".join(b.content for b in blocks), format="md")
     assert len(chunks) >= 1
+
+
+def test_dynamic_batch_padding_and_separate_int8_threshold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w1 = PackedInferenceWindow(0, [101, 10, 11, 102], [1, 1, 1, 1], (0,), ((0, 1),))
+    w2 = PackedInferenceWindow(1, [101, 12, 13, 14, 15, 102], [1] * 6, (1,), ((1, 1),))
+    batch_ids, batch_mask = pad_window_batch([w1, w2], pad_token_id=0)
+    assert len(batch_ids[0]) == 6  # Padded to max batch length (6), not 512.
+    assert batch_ids[0] == [101, 10, 11, 102, 0, 0]
+    assert batch_mask[0] == [1, 1, 1, 1, 0, 0]
+    assert batch_ids[1] == [101, 12, 13, 14, 15, 102]
+
+    bundle_dir = tmp_path / "calibrated"
+    _write_fake_bundle(bundle_dir, optimal_threshold=0.65, optimal_threshold_int8=0.55)
+    _install_fake_onnx_stack(monkeypatch)
+
+    det_int8 = OnnxBoundaryDetector(
+        model_path=bundle_dir,
+        quantized=True,
+        intra_op_num_threads=2,
+    )
+    det_fp32 = OnnxBoundaryDetector(model_path=bundle_dir, quantized=False)
+    assert det_int8.optimal_threshold == pytest.approx(0.55)
+    assert det_fp32.optimal_threshold == pytest.approx(0.65)
+    assert det_int8.intra_op_num_threads == 2
+
+    chunker_int8 = PorulChunker(model_path=bundle_dir, quantized=True)
+    chunker_fp32 = PorulChunker(model_path=bundle_dir, quantized=False)
+    assert chunker_int8.config.boundary_threshold == pytest.approx(0.55)
+    assert chunker_fp32.config.boundary_threshold == pytest.approx(0.65)

@@ -18,6 +18,7 @@ from porul_chunker.adapters.detectors._windowing import (
     DEFAULT_SEP_TOKEN_ID,
     DEFAULT_UNK_TOKEN_ID,
     pack_inference_windows,
+    pad_window_batch,
     reconstruct_unit_probabilities,
 )
 from porul_chunker.core.exceptions import BoundaryDetectionError
@@ -46,6 +47,9 @@ class OnnxBoundaryDetector:
         cache_dir: Path | None = None,
         providers: Sequence[str] | None = None,
         max_length: int | None = None,
+        intra_op_num_threads: int = 1,
+        inter_op_num_threads: int = 1,
+        batch_size: int = 8,
     ) -> None:
         if model_path is not None and repo_id is not None:
             raise BoundaryDetectionError(
@@ -53,6 +57,16 @@ class OnnxBoundaryDetector:
             )
         if max_length is not None and max_length <= 0:
             raise BoundaryDetectionError(f"max_length must be positive, got {max_length}.")
+        if intra_op_num_threads < 0:
+            raise BoundaryDetectionError(
+                f"intra_op_num_threads must be >= 0, got {intra_op_num_threads}."
+            )
+        if inter_op_num_threads < 0:
+            raise BoundaryDetectionError(
+                f"inter_op_num_threads must be >= 0, got {inter_op_num_threads}."
+            )
+        if batch_size <= 0:
+            raise BoundaryDetectionError(f"batch_size must be positive, got {batch_size}.")
 
         self._force_local = False
         self._force_hub = False
@@ -81,6 +95,9 @@ class OnnxBoundaryDetector:
         self._revision = revision
         self._cache_dir = Path(cache_dir) if cache_dir is not None else None
         self._providers = tuple(providers) if providers is not None else ("CPUExecutionProvider",)
+        self._intra_op_num_threads = intra_op_num_threads
+        self._inter_op_num_threads = inter_op_num_threads
+        self._batch_size = batch_size
 
         self._max_length_override = max_length
         self._max_seq_len = max_length if max_length is not None else DEFAULT_MAX_SEQ_LEN
@@ -91,7 +108,8 @@ class OnnxBoundaryDetector:
         self._sep_token_id = DEFAULT_SEP_TOKEN_ID
         self._pad_token_id = DEFAULT_PAD_TOKEN_ID
         self._unk_token_id = DEFAULT_UNK_TOKEN_ID
-        self._optimal_threshold = 0.5
+        self._optimal_threshold_fp32 = 0.5
+        self._optimal_threshold_int8: float | None = None
         self._porul_config: dict[str, Any] = {}
 
         self._session: Any = None
@@ -112,8 +130,24 @@ class OnnxBoundaryDetector:
 
     @property
     def optimal_threshold(self) -> float:
-        """Recommended boundary threshold from ``porul_config.json`` (default ``0.5``)."""
-        return self._optimal_threshold
+        """Recommended boundary threshold from ``porul_config.json`` (default ``0.5``).
+
+        Uses ``optimal_threshold_int8`` when ``quantized=True`` (falling back to
+        ``optimal_threshold``), and ``optimal_threshold`` when ``quantized=False``.
+        """
+        if self._quantized and self._optimal_threshold_int8 is not None:
+            return self._optimal_threshold_int8
+        return self._optimal_threshold_fp32
+
+    @property
+    def intra_op_num_threads(self) -> int:
+        """Configured ONNX Runtime intra-op thread count."""
+        return self._intra_op_num_threads
+
+    @property
+    def inter_op_num_threads(self) -> int:
+        """Configured ONNX Runtime inter-op thread count."""
+        return self._inter_op_num_threads
 
     @property
     def porul_config(self) -> dict[str, Any]:
@@ -154,7 +188,15 @@ class OnnxBoundaryDetector:
                 raise BoundaryDetectionError(
                     f"Invalid optimal_threshold {threshold} in {config_path}."
                 )
-            self._optimal_threshold = threshold
+            self._optimal_threshold_fp32 = threshold
+
+        if "optimal_threshold_int8" in raw:
+            threshold_int8 = float(raw["optimal_threshold_int8"])
+            if not 0.0 <= threshold_int8 <= 1.0:
+                raise BoundaryDetectionError(
+                    f"Invalid optimal_threshold_int8 {threshold_int8} in {config_path}."
+                )
+            self._optimal_threshold_int8 = threshold_int8
 
         if self._max_length_override is None and "max_seq_len" in raw:
             self._max_seq_len = int(raw["max_seq_len"])
@@ -202,10 +244,20 @@ class OnnxBoundaryDetector:
                 tokenizer = tokenizer.compile()
             self._verify_special_tokens(tokenizer)
 
-            session = ort.InferenceSession(
-                str(model_path),
-                providers=list(self._providers),
-            )
+            session_kwargs: dict[str, Any] = {"providers": list(self._providers)}
+            if hasattr(ort, "SessionOptions"):
+                sess_options = ort.SessionOptions()
+                if hasattr(ort, "GraphOptimizationLevel"):
+                    sess_options.graph_optimization_level = (
+                        ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                    )
+                if hasattr(ort, "ExecutionMode"):
+                    sess_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                sess_options.intra_op_num_threads = self._intra_op_num_threads
+                sess_options.inter_op_num_threads = self._inter_op_num_threads
+                session_kwargs["sess_options"] = sess_options
+
+            session = ort.InferenceSession(str(model_path), **session_kwargs)
         except BoundaryDetectionError:
             self._session = None
             self._tokenizer = None
@@ -272,19 +324,26 @@ class OnnxBoundaryDetector:
 
             input_names = {inp.name for inp in self._session.get_inputs()}
             window_logits: list[list[list[float]]] = []
-            for window in windows:
+            for start in range(0, len(windows), self._batch_size):
+                batch_windows = windows[start : start + self._batch_size]
+                batch_ids, batch_mask = pad_window_batch(
+                    batch_windows,
+                    pad_token_id=self._pad_token_id,
+                )
                 feed: dict[str, Any] = {
-                    "input_ids": np_mod.asarray([window.input_ids], dtype=np_mod.int64),
-                    "attention_mask": np_mod.asarray([window.attention_mask], dtype=np_mod.int64),
+                    "input_ids": np_mod.asarray(batch_ids, dtype=np_mod.int64),
+                    "attention_mask": np_mod.asarray(batch_mask, dtype=np_mod.int64),
                 }
                 if "token_type_ids" in input_names:
+                    seq_width = len(batch_ids[0])
                     feed["token_type_ids"] = np_mod.zeros(
-                        (1, len(window.input_ids)),
+                        (len(batch_windows), seq_width),
                         dtype=np_mod.int64,
                     )
                 outputs = self._session.run(None, feed)
-                logits_seq: list[list[float]] = outputs[0].tolist()[0]
-                window_logits.append(logits_seq)
+                batch_logits_list: list[list[list[float]]] = outputs[0].tolist()
+                for window, seq_logits in zip(batch_windows, batch_logits_list, strict=True):
+                    window_logits.append(seq_logits[: len(window.input_ids)])
 
             return reconstruct_unit_probabilities(len(blocks), windows, window_logits)
         except BoundaryDetectionError:
